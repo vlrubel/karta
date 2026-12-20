@@ -3,10 +3,10 @@ const TITLE = 'Путешествие Петра Гринёва';
 const MiB = 1048576;
 let project = {
   schemaVersion: 1, mapId: 'grinev-v1',
-  cover: {title: TITLE, subtitle: 'По страницам повести А. С. Пушкина „Капитанская дочка“', author:'', grade:'8 класс', school:''},
+  cover: {title: TITLE, subtitle: 'По страницам повести А. С. Пушкина „Капитанская дочка“'},
   stops: [], conclusion: ''
 };
-const coverFields = {title:['Название проекта',200], subtitle:['Подзаголовок',200], author:['Автор',200], grade:['Класс',40], school:['Школа',200]};
+const coverFields = {title:['Название проекта',200], subtitle:['Подзаголовок',200]};
 const stopFields = {name:['Название этапа',150], description:['Описание событий',5000], quote:['Цитата',5000], chapter:['Глава',150], history:['Историческая справка',5000]};
 const lengthOf = value => Array.from(value).length;
 const bytes = value => new Blob([JSON.stringify(value)]).size;
@@ -51,7 +51,8 @@ async function validate(p) {
       }
     } catch (e) { throw Error('Этап '+(i+1)+'. '+e.message); }
   }
-  return p;
+  const {title,subtitle}=p.cover;
+  return {...p,cover:{title,subtitle}};
 }
 function readImage(file) {
   return new Promise((resolve,reject)=>{

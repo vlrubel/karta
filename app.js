@@ -28,7 +28,7 @@ function dialog(label,actions,backup=false) {
 }
 function missing() {
   const result=[];
-  for(const key of ['title','author','grade']) if(!project.cover[key].trim()) result.push(coverFields[key][0]);
+  if(!project.cover.title.trim()) result.push(coverFields.title[0]);
   if(!project.stops.length) result.push('Добавьте точку');
   project.stops.forEach((s,i)=>{
     const fields=['name','description','quote','history'].filter(k=>!s[k].trim()).map(k=>stopFields[k][0].toLowerCase());
@@ -78,12 +78,11 @@ function cover() {
     <div class="ornament"><i></i>✦<i></i></div>
     ${!c.title.trim()&&preview?'<p class="hint">Введите название проекта</p>':''}
     <div class="subtitle">${material(c.subtitle,'Введите подзаголовок')}</div>
-    <div class="byline">${['author','grade','school'].map(k=>c[k].trim()?escapeText(c[k]):preview?coverFields[k][0]:'').filter(Boolean).join(' · ')}</div>
     <div class="actions">${button('start','Начать путешествие '+icon('arrow'),true,empty)}${preview?'':button('edit',icon('pen')+'Редактор')}</div>
     ${empty?'<p class="help">Создайте маршрут или импортируйте проект в редакторе.</p>':''}</article>`);
   if(!preview) $('edit').onclick=editor;
   $('start').onclick=()=>{
-    if(!preview && missing().length) dialog(missing().length===1 && !project.cover.author.trim()?'На титуле не указано имя автора проекта.':'Проект заполнен не полностью',[['Редактировать',editor],['Продолжить показ',()=>route(0)]]);
+    if(!preview && missing().length) dialog('Проект заполнен не полностью',[['Редактировать',editor],['Продолжить показ',()=>route(0)]]);
     else route(0);
   };
 }
@@ -140,11 +139,16 @@ function card() {
     ${s.history.trim()||preview?'<h3>Историческая справка</h3>':''}
     ${material(s.history,'Добавьте историческую справку')}
     <div class="gallery">${!s.images.length&&preview?'Добавьте иллюстрацию':''}</div>`;
+  const pictures=panel.querySelector('.gallery');
+  if(s.images[0]?.panorama===true) {
+    pictures.classList.add('panorama');
+    panel.querySelector('h2').after(pictures);
+  }
   s.images.forEach((img,i)=>{
     const b=document.createElement('button');
     b.append(picture(img,i));
     b.onclick=()=>gallery(s.images,i,b);
-    panel.lastChild.append(b);
+    pictures.append(b);
   });
   panel.scrollTop=0;
 }
@@ -242,7 +246,7 @@ function editor() {
   $('import').onclick=()=>pick('.json,application/json',false,importFile);
   for(let i=0;i<3;i++) $('tab'+i).onclick=()=>{adding=false;tab=i;editor();};
   if(tab===0) {
-    for(const [key,schema] of Object.entries(coverFields)) field(key,schema,project.cover[key],!['subtitle','school'].includes(key),v=>commit({...project,cover:{...project.cover,[key]:v}}));
+    for(const [key,schema] of Object.entries(coverFields)) field(key,schema,project.cover[key],key==='title',v=>commit({...project,cover:{...project.cover,[key]:v}}));
   } else if(tab===2) field('conclusion',['Выводы',10000],project.conclusion,true,v=>commit({...project,conclusion:v}));
   else routeEditor();
   readiness();

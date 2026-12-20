@@ -1,6 +1,36 @@
 'use strict';
 const clamp = (n,min,max)=>Math.min(max,Math.max(min,n));
-const point = s=>[s.x*1000,s.y*700];
+// Use the new spacing for unedited points in earlier saved copies as well.
+const oldPositions = new Map([
+  ['236,210',[175,185]], ['624,469',[538,564]], ['655,451',[789,334]]
+]);
+let useOldPositions=false;
+function point(s) {
+  const xy=[s.x*1000,s.y*700];
+  if (!useOldPositions) return xy;
+  return oldPositions.get(xy.join(',')) || xy;
+}
+let legs=[];
+function buildLegs(points) {
+  const seen=new Set();
+  return points.slice(1).map((b,i)=>{
+    const a=points[i], dx=b[0]-a[0], dy=b[1]-a[1];
+    const distance=Math.hypot(dx,dy);
+    // Bend a retraced segment so that the new trail remains visible.
+    // A long diagonal can also retrace multiple earlier legs through a stop.
+    const crossesStop=distance && points.some(p=>{
+      const u=((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(distance*distance);
+      return u>.1 && u<.9 && Math.hypot(p[0]-a[0]-u*dx,p[1]-a[1]-u*dy)<35;
+    });
+    const bend=crossesStop ? -Math.min(190,distance*.56)
+      : distance && seen.has(b+'|'+a) ? Math.min(68,distance*.42) : 0;
+    seen.add(a+'|'+b);
+    const mid=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+    const c=bend?[clamp(mid[0]-dy*bend/distance,0,1000),clamp(mid[1]+dx*bend/distance,0,700)]:mid;
+    return {a,b,c,command:'Q'+c+' '+b};
+  });
+}
+const lerp=(a,b,t)=>a.map((v,k)=>v+(b[k]-v)*t);
 const reduced = ()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
 let facing=1;
 let view={z:1,x:0,y:0}, adding=false, moving=false, camera=0, drag=null;
@@ -50,17 +80,24 @@ function local(e) {
   return [p.x,p.y];
 }
 function drawRoute(position, direction=1) {
-  const stops=project.stops;
-  const points=stops.map(point);
-  $('future').setAttribute('d',points.length?'M'+points.join(' '):'');
-  $('rider').style.display=editing?'none':'';
-  if (editing || !points.length) return;
-  const i=Math.floor(position), a=points[i], b=points[i+1]||a;
-  const [x,y]=a.map((v,k)=>v+(b[k]-v)*(position-i));
-  $('past').setAttribute('d','M'+[...points.slice(0,i+1),[x,y]].join(' '));
+  const first=project.stops[0];
+  if (!first) return;
+  const i=Math.floor(position), t=position-i, leg=legs[i];
+  let head=i?legs[i-1].b:point(first);
+  let past='M'+point(first)+legs.slice(0,i).map(l=>l.command).join('');
+  let future='';
+  if (leg) {
+    // Split the same quadratic at the horse's hooves for both directions.
+    const left=lerp(leg.a,leg.c,t), right=lerp(leg.c,leg.b,t);
+    head=lerp(left,right,t);
+    if (t) past+='Q'+left+' '+head;
+    future='M'+head+'Q'+right+' '+leg.b+legs.slice(i+1).map(l=>l.command).join('');
+  }
+  $('past').setAttribute('d',past);
+  $('future').setAttribute('d',future);
   facing=direction;
-  const offset=y*view.z+view.y<90?93:-70;
-  $('rider').setAttribute('transform',`translate(${clamp(x,36/view.z,1000-36/view.z)} ${y+offset/view.z}) scale(${direction*1.25/view.z} ${1.25/view.z})`);
+  const scale=1.2/view.z;
+  $('rider').setAttribute('transform',`translate(${head.join(' ')}) scale(${direction*scale} ${scale}) translate(0 -23)`);
 }
 function drawPins() {
   const groups=new Map();
@@ -76,7 +113,10 @@ function drawPins() {
     const cols=Math.min(4,indices.length),rows=Math.ceil(indices.length/cols);
     // Keep nearby labels apart while retaining each route waypoint.
     const w=cols*29,h=rows*29;
-    const offsets=[[0,0],[1,0],[-1,0],[1.65,-0.8],[0,-2.2],[0,1],[1,-1],[-1,-1],[1,1],[-1,1]];
+    const offsets=editing?[[0,0],[1,0],[-1,0],[0,1],[0,-1]]:[[0,.61],[1,0],[-1,0],[1.65,-0.8],[0,-2.2],[0,1],[1,-1],[-1,-1],[1,1],[-1,1]];
+    if (!editing && cols>1 && y<500) offsets.unshift([1.13,.45]);
+    if (!editing && indices.some(i=>project.stops[i].id==='grinev-7')) offsets.unshift([.87,0]);
+    if (!editing && indices.some(i=>project.stops[i].id==='grinev-10')) offsets.unshift([-.76,0]);
     const choices=offsets.map(([dx,dy])=>[clamp(x+dx*(w+38),w,1000-w),clamp(y+dy*(h+38),h,700-h)]);
     const [cx,cy]=choices.find(([a,b])=>obstacles.every(([px,py])=>
       Math.abs(px-a)>=w+29 || Math.abs(py-b)>=h+29)) || choices[0];
@@ -93,12 +133,13 @@ function drawPins() {
 
   if (!editing && project.stops[active]) {
     const [x,y]=point(project.stops[active]);
-    obstacles.push([x,y+(y*view.z+view.y<90?93:-70)/view.z]);
+    obstacles.push([x,y-32/view.z]);
   }
   for (const label of document.querySelectorAll('.towns g text')) {
     const {e:x,f:y}=label.parentNode.transform.baseVal.getItem(0).matrix;
     const half=label.getComputedTextLength()/2;
     const offsets=[[0,37],[0,62],[0,-42],[half+65,8],[-half-65,8],[0,91]];
+    if (x===655.5) offsets.unshift([-half-37,-64],[-half-80,-54]);
     const [dx,dy]=offsets.find(([dx,dy])=>
       x+dx>=half && x+dx<=1000-half && y+dy>=24 && y+dy<690 &&
       obstacles.every(([px,py])=>Math.abs(x+dx-px)>half+58 || Math.abs(y+dy-9-py)>43)
@@ -119,9 +160,14 @@ function mountMap() {
     box.append($('atlas').content.cloneNode(true));
     const map=$('map');
     if (!map.getScreenCTM()) throw Error();
+    useOldPositions=project.stops.some(stop=>stop.id==='grinev-4');
+    const points=project.stops.map(point);
+    legs=buildLegs(points);
+    $('rider').style.display=editing?'none':'';
     applyView(view);
     drawPins();
-    drawRoute(current);
+    if (editing) $('future').setAttribute('d',points.length?'M'+points[0]+legs.map(l=>l.command).join(''):'');
+    else drawRoute(current);
     $('plus').onclick=()=>zoom(1.25);
     $('minus').onclick=()=>zoom(.8);
     $('fit').onclick=()=>{if (!moving) panTo({z:1,x:0,y:0});};
@@ -142,7 +188,7 @@ function mountMap() {
       drag.moved=true;
       if (editing && drag.indices) {
         const i=drag.indices.includes(selected)?selected:drag.indices[0],s=project.stops[i];
-        drag.move={i,x:clamp(s.x+dx/1000,0,1),y:clamp(s.y+dy/700,0,1)};
+        drag.move={i,x:clamp((point(s)[0]+dx)/1000,0,1),y:clamp((point(s)[1]+dy)/700,0,1)};
         drag.el.setAttribute('transform',`translate(${dx} ${dy})`);
       } else applyView({z:view.z,x:drag.view.x+dx*view.z,y:drag.view.y+dy*view.z});
     };
@@ -172,7 +218,7 @@ function travel(from,to) {
   drawPins();
   const points=project.stops.map(point),[tx,ty]=points[to],v=view;
   const x=tx*v.z+v.x,y=ty*v.z+v.y;
-  const dest=x<40||x>960||y<100||y>650?{x:500-tx*v.z,y:350-ty*v.z}:v;
+  const dest=x<65*v.z||x>1000-65*v.z||y<100||y>700-75*v.z?{x:500-tx*v.z,y:350-ty*v.z}:v;
   const step=Math.sign(to-from),segments=[];
   let total=0;
   for (let i=from;i!==to;i+=step) {
