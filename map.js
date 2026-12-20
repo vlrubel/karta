@@ -1,0 +1,194 @@
+'use strict';
+const clamp = (n,min,max)=>Math.min(max,Math.max(min,n));
+const point = s=>[s.x*1000,s.y*700];
+const reduced = ()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+let facing=1;
+let view={z:1,x:0,y:0}, adding=false, moving=false, camera=0, drag=null;
+function resetMap() {
+  cancelAnimationFrame(camera);
+  camera=0;
+  view={z:1,x:0,y:0};
+  drag=null;
+  facing=1;
+  adding=false;
+}
+function mapLayout() {
+  return '<section class="atlas"><div id="viewport"></div><div class="tools"><button id="plus" aria-label="Увеличить">+</button><button id="minus" aria-label="Уменьшить">−</button><button id="fit">Вся карта</button></div><div class="legend"><span>○ Реальное место</span><span>◇ Вымышленное или условное</span></div></section>';
+}
+function applyView(v) {
+  if (![v.z,v.x,v.y].every(Number.isFinite)) v={z:1,x:0,y:0};
+  const z=clamp(v.z,1,4);
+  view={z,x:clamp(v.x,1000*(1-z),0),y:clamp(v.y,700*(1-z),0)};
+  $('map').setAttribute('viewBox',[-view.x/z,-view.y/z,1000/z,700/z].join(' '));
+  $('plus').disabled=z>=4;
+  $('minus').disabled=z<=1;
+  if (!editing && !moving && $('pins').childElementCount) drawRoute(current,facing);
+}
+function animate(fn,ms,done) {
+  const start=performance.now();
+  function frame(now) {
+    const t=reduced()?1:clamp((now-start)/ms,0,1);
+    fn(t*t*(3-2*t));
+    if (t<1) return requestAnimationFrame(frame);
+    done();
+    return 0;
+  }
+  return frame(start);
+}
+function panTo(dest) {
+  const from=view;
+  cancelAnimationFrame(camera);
+  camera=animate(t=>applyView(Object.fromEntries(['x','y','z'].map(k=>[k,from[k]+(dest[k]-from[k])*t]))),210,()=>camera=0);
+}
+function zoom(factor,[x,y]=[(500-view.x)/view.z,(350-view.y)/view.z]) {
+  if (moving || drag) return;
+  const z=clamp(view.z*factor,1,4);
+  panTo({z,x:view.x+x*(view.z-z),y:view.y+y*(view.z-z)});
+}
+function local(e) {
+  const p=new DOMPoint(e.clientX,e.clientY).matrixTransform($('map').getScreenCTM().inverse());
+  return [p.x,p.y];
+}
+function drawRoute(position, direction=1) {
+  const stops=project.stops;
+  const points=stops.map(point);
+  $('future').setAttribute('d',points.length?'M'+points.join(' '):'');
+  $('rider').style.display=editing?'none':'';
+  if (editing || !points.length) return;
+  const i=Math.floor(position), a=points[i], b=points[i+1]||a;
+  const [x,y]=a.map((v,k)=>v+(b[k]-v)*(position-i));
+  $('past').setAttribute('d','M'+[...points.slice(0,i+1),[x,y]].join(' '));
+  facing=direction;
+  const offset=y*view.z+view.y<90?93:-70;
+  $('rider').setAttribute('transform',`translate(${clamp(x,36/view.z,1000-36/view.z)} ${y+offset/view.z}) scale(${direction*1.25/view.z} ${1.25/view.z})`);
+}
+function drawPins() {
+  const groups=new Map();
+  project.stops.forEach((s,i)=>{
+    const coords=point(s).join(' ');
+    if (!groups.has(coords)) groups.set(coords,[]);
+    groups.get(coords).push(i);
+  });
+  const active=editing?selected:current;
+  const obstacles=[];
+  $('pins').innerHTML=Array.from(groups,([coords,indices])=>{
+    const [x,y]=coords.split(' ').map(Number);
+    const cols=Math.min(4,indices.length),rows=Math.ceil(indices.length/cols);
+    // Keep nearby labels apart while retaining each route waypoint.
+    const w=cols*29,h=rows*29;
+    const offsets=[[0,0],[1,0],[-1,0],[1.65,-0.8],[0,-2.2],[0,1],[1,-1],[-1,-1],[1,1],[-1,1]];
+    const choices=offsets.map(([dx,dy])=>[clamp(x+dx*(w+38),w,1000-w),clamp(y+dy*(h+38),h,700-h)]);
+    const [cx,cy]=choices.find(([a,b])=>obstacles.every(([px,py])=>
+      Math.abs(px-a)>=w+29 || Math.abs(py-b)>=h+29)) || choices[0];
+    indices.forEach((_,j)=>obstacles.push([cx+(j%cols-(cols-1)/2)*58,cy+(Math.floor(j/cols)-(rows-1)/2)*58]));
+    return `<g data-group="${indices.join(',')}" tabindex="0" role="button" aria-label="Этапы ${indices.map(i=>i+1).join(', ')}">
+      <path d="M${x} ${y} L${cx} ${cy}" stroke="#762638" stroke-width="3"/>
+      ${indices.map((i,j)=>{
+        const diamond=project.stops[i].kind==='fictional';
+        const shape=r=>diamond?`<path d="M0 -${r} L${r} 0 0 ${r} -${r} 0Z"/>`:`<circle r="${r}"/>`;
+        return `<g transform="translate(${cx+(j%cols-(cols-1)/2)*58} ${cy+(Math.floor(j/cols)-(rows-1)/2)*58})" class="pin ${i===active?'active':!editing&&i<active?'visited':''}">${i===active?shape(28):''}${shape(21)}<text y="9" text-anchor="middle">${i+1}</text></g>`;
+      }).join('')}</g>`;
+  }).join('');
+  // Move town names away from route numbers and the resting rider.
+
+  if (!editing && project.stops[active]) {
+    const [x,y]=point(project.stops[active]);
+    obstacles.push([x,y+(y*view.z+view.y<90?93:-70)/view.z]);
+  }
+  for (const label of document.querySelectorAll('.towns g text')) {
+    const {e:x,f:y}=label.parentNode.transform.baseVal.getItem(0).matrix;
+    const half=label.getComputedTextLength()/2;
+    const offsets=[[0,37],[0,62],[0,-42],[half+65,8],[-half-65,8],[0,91]];
+    const [dx,dy]=offsets.find(([dx,dy])=>
+      x+dx>=half && x+dx<=1000-half && y+dy>=24 && y+dy<690 &&
+      obstacles.every(([px,py])=>Math.abs(x+dx-px)>half+58 || Math.abs(y+dy-9-py)>43)
+    ) || offsets[0];
+    obstacles.push([x+dx,y+dy-9]);
+    label.setAttribute('x',dx);
+    label.setAttribute('y',dy);
+  }
+}
+function choose(indices) {
+  const select=i=>editing?selectStop(i):go(i);
+  if (indices.length===1) return select(indices[0]);
+  dialog('Выберите этап',indices.map(i=>[stopName(i),()=>select(i)]));
+}
+function mountMap() {
+  try {
+    const box=$('viewport');
+    box.append($('atlas').content.cloneNode(true));
+    const map=$('map');
+    if (!map.getScreenCTM()) throw Error();
+    applyView(view);
+    drawPins();
+    drawRoute(current);
+    $('plus').onclick=()=>zoom(1.25);
+    $('minus').onclick=()=>zoom(.8);
+    $('fit').onclick=()=>{if (!moving) panTo({z:1,x:0,y:0});};
+    map.onwheel=e=>{e.preventDefault();zoom(e.deltaY<0?1.25:.8,local(e));};
+    const group=e=>e.target.closest('[data-group]')?.dataset.group.split(',').map(Number);
+    map.onkeydown=e=>{
+      if (!moving && group(e) && ['Enter',' '].includes(e.key)) {e.preventDefault();choose(group(e));}
+    };
+    map.onpointerdown=e=>{
+      if (moving||camera||drag||e.button!==0) return;
+      map.setPointerCapture(e.pointerId);
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,view,indices:group(e),el:e.target.closest('[data-group]'),scale:map.getScreenCTM().a};
+    };
+    map.onpointermove=e=>{
+      if (drag?.id!==e.pointerId || adding) return;
+      const dx=(e.clientX-drag.x)/drag.scale,dy=(e.clientY-drag.y)/drag.scale;
+      if (!drag.moved && Math.hypot(dx,dy)*drag.scale<4) return;
+      drag.moved=true;
+      if (editing && drag.indices) {
+        const i=drag.indices.includes(selected)?selected:drag.indices[0],s=project.stops[i];
+        drag.move={i,x:clamp(s.x+dx/1000,0,1),y:clamp(s.y+dy/700,0,1)};
+        drag.el.setAttribute('transform',`translate(${dx} ${dy})`);
+      } else applyView({z:view.z,x:drag.view.x+dx*view.z,y:drag.view.y+dy*view.z});
+    };
+    map.onpointercancel=()=>{drag=null;drawPins();};
+    map.onpointerup=e=>{
+      if (drag?.id!==e.pointerId) return;
+      const d=drag;
+      drag=null;
+      if (adding) {
+        const [x,y]=local(e);
+        const s=d.indices && project.stops[d.indices[0]];
+        return addStop(s?.x??x/1000,s?.y??y/700);
+      }
+      if (d.move) {
+        const {i,x,y}=d.move;
+        if ([x,y].every(Number.isFinite)) updatePosition(i,x,y);
+        else notice('Недопустимая позиция.');
+        drawPins();
+      } else if (!d.moved && d.indices) choose(d.indices);
+    };
+  } catch {
+    $('viewport').parentElement.textContent='Карта недоступна';
+  }
+}
+function travel(from,to) {
+  if (!$('map')) return;
+  drawPins();
+  const points=project.stops.map(point),[tx,ty]=points[to],v=view;
+  const x=tx*v.z+v.x,y=ty*v.z+v.y;
+  const dest=x<40||x>960||y<100||y>650?{x:500-tx*v.z,y:350-ty*v.z}:v;
+  const step=Math.sign(to-from),segments=[];
+  let total=0;
+  for (let i=from;i!==to;i+=step) {
+    const dx=points[i+step][0]-points[i][0],dy=points[i+step][1]-points[i][1];
+    const len=Math.hypot(dx,dy);
+    if (len) segments.push({i,len,start:total,dir:Math.sign(dx)||1});
+    total+=len;
+  }
+  if (!total) return drawRoute(to,facing);
+  cancelAnimationFrame(camera);
+  camera=0;
+  moving=true;
+  animate(t=>{
+    applyView({z:v.z,x:v.x+(dest.x-v.x)*t,y:v.y+(dest.y-v.y)*t});
+    const distance=t*total;
+    const segment=segments.find(s=>s.start+s.len>=distance)||segments.at(-1);
+    drawRoute(segment.i+step*clamp((distance-segment.start)/segment.len,0,1),segment.dir);
+  },900,()=>{moving=false;drawPins();});
+}
